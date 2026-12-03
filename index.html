@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+  <meta charset="utf-8" />
+  <title>Citi Bike 城市潮汐地图 - 日夜双擎版</title>
+  <script src="https://unpkg.com/deck.gl@latest/dist.min.js"></script>
+  <script src="https://unpkg.com/maplibre-gl@3.0.0/dist/maplibre-gl.js"></script>
+  <link href="https://unpkg.com/maplibre-gl@3.0.0/dist/maplibre-gl.css" rel="stylesheet" />
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;800;900&family=Space+Grotesk:wght@500;700&family=Bebas+Neue&display=swap');
+
+    /* 定义日间和夜间的 CSS 变量 */
+    :root {
+      --bg-panel: rgba(15, 23, 42, 0.85);
+      --text-main: #ffffff;
+      --text-sub: #94a3b8;
+      --border-color: rgba(255,255,255,0.1);
+      --glass-bg: rgba(15, 23, 42, 0.65);
+      --track-bg: linear-gradient(90deg, #0f172a, #1e3a8a, #f59e0b, #ef4444, #0f172a);
+      --hover-bg: rgba(255,255,255,0.1);
+    }
+    body.day-mode {
+      --bg-panel: rgba(255, 255, 255, 0.9);
+      --text-main: #0f172a;
+      --text-sub: #64748b;
+      --border-color: rgba(0,0,0,0.1);
+      --glass-bg: rgba(255, 255, 255, 0.7);
+      --track-bg: linear-gradient(90deg, #93c5fd, #3b82f6, #fbbf24, #f87171, #93c5fd);
+      --hover-bg: rgba(0,0,0,0.05);
+    }
+
+    body { 
+      margin: 0; font-family: 'Outfit', sans-serif; background: #05080f; color: var(--text-main); 
+      overflow: hidden; transition: background 0.5s, color 0.5s;
+    }
+    #map { width: 100vw; height: 100vh; transition: opacity 0.5s; }
+    .mono { font-family: 'Space Grotesk', monospace; }
+
+    /* --- 顶部大标题 --- */
+    #header { position: absolute; top: 24px; left: 32px; z-index: 10; pointer-events: none; }
+    #header h1 {
+      margin: 0; font-family: 'Bebas Neue', sans-serif; font-size: 48px; font-weight: 400; letter-spacing: 2px;
+      background: linear-gradient(90deg, #3b82f6, #8b5cf6, #ef4444);
+      -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+      text-shadow: 0 10px 30px rgba(59, 130, 246, 0.3);
+      transition: all 0.5s;
+    }
+    #header p { margin: 0; font-size: 14px; color: var(--text-sub); letter-spacing: 4px; text-transform: uppercase; }
+
+    /* --- 通用毛玻璃面板 --- */
+    .glass-panel {
+      background: var(--glass-bg); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px);
+      border: 1px solid var(--border-color); box-shadow: 0 10px 40px rgba(0,0,0,0.15);
+      transition: background 0.5s, border 0.5s, box-shadow 0.5s;
+    }
+
+    /* --- 右上角排行榜 --- */
+    #leaderboard { position: absolute; top: 24px; right: 24px; z-index: 10; width: 300px; border-radius: 16px; padding: 18px; }
+    .lb-title { font-size: 14px; color: var(--text-sub); margin-bottom: 12px; display: flex; justify-content: space-between; font-weight: 600; letter-spacing: 1px;}
+    .lb-item { display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; margin: 0 -12px 8px -12px; border-radius: 8px; font-size: 14px; cursor: pointer; transition: all 0.2s;}
+    .lb-item:hover { background: var(--hover-bg); transform: translateX(-4px); }
+    .lb-name { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-right: 8px; color: var(--text-main);}
+    .lb-val { font-weight: 800; padding: 2px 10px; border-radius: 12px; font-size: 13px; font-family: 'Space Grotesk';}
+    .lb-val.out { background: rgba(59,130,246,0.15); color: #3b82f6; }
+    .lb-val.in { background: rgba(239,68,68,0.15); color: #ef4444; }
+
+    /* --- 左下角图例 --- */
+    #legend { position: absolute; bottom: 160px; left: 32px; z-index: 10; display: flex; gap: 12px; }
+    .legend-btn { padding: 10px 18px; border-radius: 20px; font-size: 14px; cursor: pointer; transition: all 0.2s; display: flex; align-items: center; gap: 8px; user-select: none; color: var(--text-main); }
+    .legend-btn.active { border-color: rgba(128, 128, 128, 0.5); background: var(--hover-bg); box-shadow: 0 0 15px rgba(0,0,0,0.1);}
+    .dot { width: 12px; height: 12px; border-radius: 50%; box-shadow: 0 0 12px currentColor; }
+
+    /* --- 自定义精美时间轴（代替进度条） --- */
+    #controls {
+      position: absolute; bottom: 30px; left: 50%; transform: translateX(-50%);
+      padding: 20px 40px; border-radius: 24px;
+      display: flex; flex-direction: column; align-items: center; gap: 16px; z-index: 10;
+      width: 600px;
+    }
+    
+    /* 顶部：时间数字与播放按钮 */
+    .control-top { display: flex; justify-content: space-between; align-items: center; width: 100%; }
+    #timeLabel { 
+      font-size: 36px; font-weight: 900; font-family: 'Space Grotesk'; letter-spacing: 2px;
+      text-shadow: 0 0 20px rgba(128, 128, 128, 0.2); min-width: 140px;
+    }
+    button {
+      background: linear-gradient(135deg, #3b82f6, #8b5cf6); color: white; border: none; 
+      padding: 10px 24px; border-radius: 12px; font-size: 15px; font-weight: 800; cursor: pointer; 
+      transition: all 0.2s; font-family: 'Outfit'; letter-spacing: 1px;
+      box-shadow: 0 4px 15px rgba(59, 130, 246, 0.4);
+    }
+    button:hover { transform: translateY(-2px); box-shadow: 0 8px 25px rgba(59, 130, 246, 0.6); }
+
+    /* 底部：时间轴轨道 */
+    .timeline-wrapper { position: relative; width: 100%; height: 40px; display: flex; align-items: center; margin-top: 10px;}
+    .timeline-track { 
+      position: absolute; width: 100%; height: 8px; border-radius: 4px; 
+      background: var(--track-bg); box-shadow: inset 0 2px 5px rgba(0,0,0,0.3); cursor: pointer;
+    }
+    .timeline-progress { position: absolute; height: 100%; border-radius: 4px; background: rgba(255,255,255,0.2); pointer-events: none; }
+    .timeline-thumb {
+      position: absolute; width: 24px; height: 24px; border-radius: 50%; background: #fff;
+      border: 3px solid #3b82f6; top: -8px; transform: translateX(-50%);
+      cursor: grab; display: flex; justify-content: center; align-items: center;
+      box-shadow: 0 0 20px #3b82f6; transition: box-shadow 0.2s; z-index: 2;
+    }
+    body.day-mode .timeline-thumb { border-color: #f59e0b; box-shadow: 0 0 20px #f59e0b; }
+    .timeline-thumb:active { cursor: grabbing; transform: translateX(-50%) scale(1.2); }
+    .thumb-icon { font-size: 12px; pointer-events: none; }
+    
+    /* 刻度 */
+    .timeline-ticks { position: absolute; width: 100%; display: flex; justify-content: space-between; top: 24px; font-size: 12px; color: var(--text-sub); font-family: 'Space Grotesk'; pointer-events: none;}
+    .tick { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+    .tick::before { content: ''; width: 2px; height: 4px; background: var(--text-sub); opacity: 0.5; }
+
+    /* --- 右侧下钻详情面板 --- */
+    #detail-panel {
+      position: absolute; top: 24px; right: -420px; width: 340px; height: calc(100vh - 48px);
+      z-index: 20; border-radius: 24px; padding: 30px; display: flex; flex-direction: column;
+      transition: right 0.5s cubic-bezier(0.4, 0, 0.2, 1);
+    }
+    #detail-panel.show { right: 24px; }
+    #detail-panel.show ~ #leaderboard { opacity: 0; pointer-events: none; transform: translateX(20px); }
+
+    .close-btn { align-self: flex-end; cursor: pointer; color: var(--text-sub); font-size: 20px; margin-bottom: 20px; width: 36px; height: 36px; display: flex; align-items: center; justify-content: center; background: var(--hover-bg); border-radius: 50%; transition: all 0.2s; }
+    .close-btn:hover { color: var(--text-main); transform: rotate(90deg); }
+    
+    .detail-title { font-size: 26px; font-weight: 800; margin-bottom: 6px; line-height: 1.2;}
+    .detail-sub { font-size: 14px; color: var(--text-sub); margin-bottom: 32px; font-family: 'Space Grotesk';}
+    
+    /* 超大号数据展示 */
+    .stat-box { display: flex; gap: 16px; margin-bottom: 32px; }
+    .stat { flex: 1; background: var(--hover-bg); padding: 20px 16px; border-radius: 16px; text-align: center; border: 1px solid var(--border-color); }
+    .stat-val { font-size: 42px; font-weight: 900; font-family: 'Space Grotesk'; line-height: 1; margin-bottom: 8px;}
+    .stat-label { font-size: 13px; color: var(--text-sub); font-weight: 600; }
+    
+    .chart-container { height: 160px; width: 100%; position: relative; margin-top: auto; }
+    #sparkline path, #sparkline line { transition: stroke 0.5s; }
+
+    /* --- 视角切换 --- */
+    #view-toggle {
+      position: absolute; bottom: 160px; right: 32px; z-index: 10; width: 50px; height: 50px;
+      border-radius: 50%; display: flex; justify-content: center; align-items: center; cursor: pointer;
+      font-size: 24px; transition: all 0.2s;
+    }
+    #view-toggle:hover { transform: scale(1.1); }
+
+    /* Deck.GL Tooltip 样式 */
+    .deck-tooltip {
+      background: var(--bg-panel) !important; backdrop-filter: blur(10px); color: var(--text-main) !important;
+      border: 1px solid var(--border-color) !important; border-radius: 12px !important;
+      padding: 16px 20px !important; box-shadow: 0 15px 35px rgba(0,0,0,0.3) !important; pointer-events: none;
+    }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+
+  <div id="header">
+    <h1>CITY TIDES</h1>
+    <p>Urban Bike Flow Dynamics • Day & Night</p>
+  </div>
+
+  <!-- 排行榜 -->
+  <div id="leaderboard" class="glass-panel">
+    <div class="lb-title"><span>🔴 净流入 TOP 3</span> <span>点击定位</span></div>
+    <div id="top-in"></div>
+    <div class="lb-title" style="margin-top:20px;"><span>🔵 净流出 TOP 3</span></div>
+    <div id="top-out"></div>
+  </div>
+
+  <!-- 视角切换 -->
+  <div id="view-toggle" class="glass-panel" title="切换 2D/3D 视角">🌐</div>
+
+  <!-- 交互图例 -->
+  <div id="legend">
+    <div class="legend-btn active glass-panel" id="btn-all" onclick="setFilter('all')">全部显示</div>
+    <div class="legend-btn glass-panel" id="btn-in" onclick="setFilter('in')">
+      <div class="dot" style="background:#ef4444; color:#ef4444;"></div> 仅看流入
+    </div>
+    <div class="legend-btn glass-panel" id="btn-out" onclick="setFilter('out')">
+      <div class="dot" style="background:#3b82f6; color:#3b82f6;"></div> 仅看流出
+    </div>
+  </div>
+
+  <!-- 底部精美时间轴 -->
+  <div id="controls" class="glass-panel">
+    <div class="control-top">
+      <button id="playBtn">▶ 播放</button>
+      <span id="timeLabel" class="mono">--:--</span>
+    </div>
+    
+    <div class="timeline-wrapper" id="timeline-wrapper">
+      <div class="timeline-track" id="timeline-track">
+        <div class="timeline-progress" id="timeline-progress" style="width: 0%;"></div>
+        <div class="timeline-thumb" id="timeline-thumb">
+          <span class="thumb-icon" id="thumb-icon">🌙</span>
+        </div>
+      </div>
+      <div class="timeline-ticks">
+        <div class="tick">00:00</div>
+        <div class="tick">06:00</div>
+        <div class="tick">12:00</div>
+        <div class="tick">18:00</div>
+        <div class="tick">24:00</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 右侧详情面板 -->
+  <div id="detail-panel" class="glass-panel">
+    <div class="close-btn" onclick="closeDetail()">✕</div>
+    <div class="detail-title" id="d-name">站点名称</div>
+    <div class="detail-sub" id="d-id">ID: 0000</div>
+    <div class="stat-box">
+      <div class="stat">
+        <div class="stat-val" id="d-net">0</div>
+        <div class="stat-label">当前净流量 (辆)</div>
+      </div>
+      <div class="stat">
+        <div class="stat-val" id="d-total" style="color:var(--text-main);">0</div>
+        <div class="stat-label">总流量 (辆)</div>
+      </div>
+    </div>
+    <div style="font-size:14px; color:var(--text-sub); margin-bottom:12px; font-weight:600;">全天潮汐趋势</div>
+    <div class="chart-container">
+      <svg id="sparkline" width="100%" height="100%" viewBox="0 0 260 150" preserveAspectRatio="none"></svg>
+    </div>
+  </div>
+
+  <script src="./app.js"></script>
+</body>
+</html>
